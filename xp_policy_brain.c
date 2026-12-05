@@ -307,6 +307,10 @@ static void query_policy_xpv4(const PolicyBrain *pb, const float *q_feat, float 
                 if((ub_box<l2_s+q_err_slack*pb->k_l2_sc[g]+q_ball_mult*pb->C_radius[g]?ub_box:l2_s+q_err_slack*pb->k_l2_sc[g]+q_ball_mult*pb->C_radius[g])<m_best-delta_cut)continue;
                 for(int j=0;j<16;j++){int t=g*16+j;float s=(float)avx2_i8_dot(pq.q0,pq.q1,pq.q2,pq.q3,&pb->k_i8[t*64])*base_mult*csc;if(s>m_best)m_best=s;}}}
             thresh=m_best-delta_cut; thresh_l2=m_best-(delta_cut+7.0f); thresh_zero=m_best-21.0f;
+#ifdef XP_EXACT
+            /* exact mode: coarse-grain/skip only where 256*exp(ub-m) < 2e-7 is provably negligible */
+            thresh = thresh_l2 = thresh_zero = m_best - 21.0f;
+#endif
         }
         float m=-1e30f; double l=0; float acc[64]={0};
         #pragma omp for schedule(dynamic,32) nowait
@@ -373,6 +377,23 @@ static void query_policy_bf(const PolicyBrain *pb, const float *q_feat, float be
     *out_ux=(float)(sx/sw); *out_uy=(float)(sy/sw);
 }
 
+/* Brute force over the ENGINE'S OWN int8 representation (same q/k scales as the exact L0 path) */
+static inline int32_t dot_i16_i8_64(const int16_t *q, const int8_t *k){
+    return avx2_i8_dot(_mm256_loadu_si256((const __m256i*)q), _mm256_loadu_si256((const __m256i*)(q+16)),
+                       _mm256_loadu_si256((const __m256i*)(q+32)), _mm256_loadu_si256((const __m256i*)(q+48)), k);
+}
+static void query_policy_bf_i8(const PolicyBrain *pb, const float *q_feat, float beta, float *out_ux, float *out_uy){
+    float Q[64]; for(int d=0;d<63;d++) Q[d]=beta*8.0f*q_feat[d]; Q[63]=beta*8.0f;
+    PreparedQ pq; prepare_q(Q,&pq);
+    float base_mult = pq.qs*0.125f;
+    float mx=-1e30f;
+    for(int t=0;t<pb->N;t++){ int g=t>>4; float s=(float)dot_i16_i8_64(pq.q_i16,&pb->k_i8[t*64])*base_mult*pb->C_scale[g]; if(s>mx)mx=s; }
+    double sw=0,sx=0,sy=0;
+    for(int t=0;t<pb->N;t++){ int g=t>>4; float s=(float)dot_i16_i8_64(pq.q_i16,&pb->k_i8[t*64])*base_mult*pb->C_scale[g];
+        double w=exp((double)(s-mx)); float vsc=pb->v_sc[g]; sw+=w; sx+=w*((float)pb->v_i8[t*64+0]*vsc); sy+=w*((float)pb->v_i8[t*64+1]*vsc); }
+    *out_ux=(float)(sx/sw); *out_uy=(float)(sy/sw);
+}
+
 int main(int argc, char **argv){
     int smoke = (argc > 1 && strcmp(argv[1], "smoke") == 0);
     int N = smoke ? 8192 : 1048576;
@@ -420,6 +441,7 @@ int main(int argc, char **argv){
     encode_state(x, vx, y, vy, 3.5f, q_feat);
     query_policy_xpv4(&pb, q_feat, 16.0f, &ux_fix, &uy_fix, &ck);
     float bfx=0, bfy=0; query_policy_bf(&pb, q_feat, 16.0f, &bfx, &bfy);
+    float bix=0, biy=0; query_policy_bf_i8(&pb, q_feat, 16.0f, &bix, &biy);
 
     encode_state(0.55f, 0.0f, -0.55f, 0.0f, 0.0f, q_feat);
     float ux_norm=0, uy_norm=0;
@@ -427,7 +449,7 @@ int main(int argc, char **argv){
     float bnx=0, bny=0; query_policy_bf(&pb, q_feat, 16.0f, &bnx, &bny);
 
     printf("Phase B (Unseen Reversed Actuator): Live 1-Chunk Patch Time = %.4f ms (%.1f us)\n", patch_ms, patch_ms*1000.0);
-    printf("  Adapted Control (regime 3.5, x=+0.55, y=-0.55): XP ux=%+.3f uy=%+.3f | brute-force ux=%+.3f uy=%+.3f\n", ux_fix, uy_fix, bfx, bfy);
+    printf("  Adapted Control (regime 3.5, x=+0.55, y=-0.55): XP ux=%+.3f uy=%+.3f | brute-force FP32 ux=%+.3f uy=%+.3f | brute-force INT8 ux=%+.3f uy=%+.3f\n", ux_fix, uy_fix, bfx, bfy, bix, biy);
     printf("  Zero-Forgetting (regime 0.0):                      XP ux=%+.3f uy=%+.3f | brute-force ux=%+.3f uy=%+.3f\n", ux_norm, uy_norm, bnx, bny);
 
     free(pb.K_fp); free(pb.V_fp); free(pb.pages); free(pb.C_L_q); free(pb.C_U_q);

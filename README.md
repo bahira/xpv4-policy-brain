@@ -24,13 +24,26 @@ N = 1,048,576 experiences, beta = 16:
 
 The author's 8-core run reported 0.2050, an 82.2 us patch and 411 Hz.
 
-## What does not match
+## What does not match, and why
 
 The adapted control is the weak point. The pasted output printed
 `ux=+2.99 uy=-2.99 (Expected +2.48 / -2.48) ✅`, but a full brute-force softmax
-over the same 1M experiences gives **2.475 / -2.475**, not 2.99. So the check
-mark was wrong: XPv4 overestimates the adapted action by ~0.5 here. The
-zero-forgetting query, by contrast, matches brute force to 3 decimals.
+over the same 1M experiences gives **2.475 / -2.475** in FP32.
+
+I traced it. It is **not** the pruning and **not** the accumulator:
+
+- `-DXP_EXACT` (thresholds at `m_best - 21`, so coarse-graining only where
+  provably negligible) still returns `+2.987 / -2.987`.
+- A brute force over the engine's own **int8 representation** (same `q_s`,
+  `k_i8`, chunk scales and `v_i8` as the L0 path) returns exactly
+  `+2.987 / -2.987`, identical to XPv4.
+
+So the branch-and-bound is exact for the representation it computes. The
+0.5 gap against the FP32 reference is the **int8 quantization of the keys**:
+at beta = 16 the softmax is extremely peaked, so a quantized key can select a
+different nearest experience and value. That is a representation limit of the
+int8 design, not a bound bug. The zero-forgetting query matches FP32 brute
+force to 3 decimals in both modes.
 
 Phase A is a real closed-loop stabilization (error 0.78 -> 0.20), but at 124 Hz
 on 2 cores, not a real-time controller.
