@@ -42,8 +42,17 @@ So the branch-and-bound is exact for the representation it computes. The
 0.5 gap against the FP32 reference is the **int8 quantization of the keys**:
 at beta = 16 the softmax is extremely peaked, so a quantized key can select a
 different nearest experience and value. That is a representation limit of the
-int8 design, not a bound bug. The zero-forgetting query matches FP32 brute
-force to 3 decimals in both modes.
+int8 design, not a bound bug.
+
+With `-DXP_FP32_RERANK` the surviving states are re-evaluated in FP32
+(`dot64_fp32(Q, K_fp) * 0.125`, exact weights and `V_fp` accumulation). Combined
+with `-DXP_EXACT` the adapted control becomes **+2.475 / -2.475**, exactly the
+FP32 brute force. The zero-forgetting query matches FP32 brute force to 3
+decimals in every mode.
+
+```bash
+gcc -O3 -march=native -ffp-contract=off -fopenmp -DXP_EXACT -DXP_FP32_RERANK xp_policy_brain.c -o xp_policy -lm
+```
 
 Phase A is a real closed-loop stabilization (error 0.78 -> 0.20), but at 124 Hz
 on 2 cores, not a real-time controller.

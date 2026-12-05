@@ -337,7 +337,20 @@ static void query_policy_xpv4(const PolicyBrain *pb, const float *q_feat, float 
                     if(s>m){float al=(l==0)?0:expf(m-s);avx2_scale_accum_i8(acc,al,&pb->v_l2_i8[g*64],pb->v_l2_sc[g]);l=l*al+1;m=s;}
                     else{float w=expf(s-m);avx2_accum_i8(acc,&pb->v_l2_i8[g*64],w*pb->v_l2_sc[g]);l+=w;}
                 } else {
-                    ck++; __m256 scale_v=_mm256_set1_ps(base_mult*csc); int bt=g*16; float vsc=pb->v_sc[g];
+                    ck++;
+#ifdef XP_FP32_RERANK
+                    int bt_ex = g*16;
+                    for(int i=0;i<16;i++){
+                        int t = bt_ex + i;
+                        float s = dot64_fp32(Q, &pb->K_fp[t*64]) * 0.125f;
+                        if(s>m){float al=(l==0)?0:expf(m-s); acc[0]*=al; acc[1]*=al; l*=al; m=s;}
+                        float w = expf(s - m);
+                        acc[0] += w * pb->V_fp[t*64+0];
+                        acc[1] += w * pb->V_fp[t*64+1];
+                        l += w;
+                    }
+#else
+                    __m256 scale_v=_mm256_set1_ps(base_mult*csc); int bt=g*16; float vsc=pb->v_sc[g];
                     __m128i d0=avx2_i8_dot4(pq.q0,pq.q1,pq.q2,pq.q3,&pb->k_i8[(bt+0)*64]);
                     __m128i d1=avx2_i8_dot4(pq.q0,pq.q1,pq.q2,pq.q3,&pb->k_i8[(bt+4)*64]);
                     __m128i d2=avx2_i8_dot4(pq.q0,pq.q1,pq.q2,pq.q3,&pb->k_i8[(bt+8)*64]);
@@ -355,6 +368,7 @@ static void query_policy_xpv4(const PolicyBrain *pb, const float *q_feat, float 
                         acc[0] += wb[i] * ((float)pb->v_i8[(bt+i)*64+0] * vsc);
                         acc[1] += wb[i] * ((float)pb->v_i8[(bt+i)*64+1] * vsc);
                     }
+#endif
                 }
             }
         }
